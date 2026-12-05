@@ -1,31 +1,34 @@
-name: Build APK
+name: Android APK Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ "main", "master" ]
   pull_request:
-  workflow_dispatch:
+    branches: [ "main", "master" ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+    - name: Projeyi Kopyala (Checkout)
+      uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-          cache: gradle
+    - name: JDK 17 Kurulumu
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+    - name: Gradle Komutuna Çalıştırma Yetkisi Ver
+      run: chmod +x gradlew
 
-      - name: Build
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+    - name: Debug APK Derle
+      run: ./gradlew assembleDebug
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+    - name: APK Dosyasını İndirilebilir Olarak Kaydet
+      uses: actions/upload-artifact@v4
+      with:
+        name: turkiye-ansiklopedisi-apk
+        path: app/build/outputs/apk/debug/app-debug.apk
+        
