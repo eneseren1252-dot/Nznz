@@ -23,10 +23,20 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Proje klasörünü bul
+        id: find
+        run: |
+          f=$(find . -name settings.gradle.kts | head -1)
+          d=$(dirname "$f")
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+          echo "Bulunan klasör: $d"
+          ls -la "$d"
+
       - name: Debug APK derle
-        run: gradle assembleDebug --no-daemon --stacktrace
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace --console=plain
 
       - uses: actions/upload-artifact@v4
         with:
           name: TurkiyeAnsiklopedisi-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
