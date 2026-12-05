@@ -1,11 +1,9 @@
-name: Build APK
+name: Android APK Derle
 
 on:
   push:
+    branches: [main, master]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build:
@@ -13,40 +11,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: SDK lisanslarini kabul et
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: android-actions/setup-android@v3
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.2"
+          gradle-version: '8.7'
 
-      - name: Projeyi bul
-        run: |
-          if [ -f MyRoutine.zip ]; then
-            unzip -q -o MyRoutine.zip -d _src
-          fi
-          F=$(find . -name settings.gradle.kts -not -path "./.git/*" | head -n 1)
-          if [ -z "$F" ]; then echo "settings.gradle.kts bulunamadi"; exit 1; fi
-          echo "PROJ=$(dirname "$F")" >> "$GITHUB_ENV"
-
-      - name: APK derle
-        run: |
-          cd "$PROJ"
-          gradle assembleDebug --no-daemon --stacktrace
-
-      - name: APK bul
-        run: |
-          APK=$(find "$PROJ" -name "*.apk" -path "*outputs/apk/debug*" | head -n 1)
-          if [ -z "$APK" ]; then echo "APK uretilmedi"; exit 1; fi
-          mkdir -p out
-          cp "$APK" out/MyRoutine.apk
+      - name: Debug APK derle
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MyRoutine-APK
-          path: out/MyRoutine.apk
+          name: TurkiyeAnsiklopedisi-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
