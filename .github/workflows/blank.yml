@@ -1,0 +1,125 @@
+
+name: Türkiye Ansiklopedisi APK Makinesi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  build:
+    name: Türkiye Ansiklopedisi Derle
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle 8.7 kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: ZIP dosyasını Issues bölümünden indir
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          ISSUE=$(gh issue list \
+            --repo "$REPO" \
+            --state all \
+            --limit 100 \
+            --json number,title,body \
+            --jq '.[] | select(
+              (.title + " " + .body)
+              | contains("TürkiyeAnsiklopedisi.zip")
+            ) | .number' | head -n 1)
+
+          if [ -z "$ISSUE" ]; then
+            echo "ZIP dosyasının bulunduğu Issue bulunamadı!"
+            exit 1
+          fi
+
+          BODY=$(gh issue view "$ISSUE" \
+            --repo "$REPO" --json body --jq '.body')
+
+          URL=$(echo "$BODY" | grep -oE \
+            'https?://[^ )"]+TürkiyeAnsiklopedisi\.zip' \
+            | head -n 1 || true)
+
+          if [ -z "$URL" ]; then
+            echo "ZIP indirme bağlantısı bulunamadı!"
+            exit 1
+          fi
+
+          mkdir -p proje
+          curl -fL "$URL" -o proje.zip
+          unzip -q proje.zip -d proje
+
+          echo "ZIP başarıyla indirildi."
+
+      - name: Android projesini doğrula
+        run: |
+          PROJECT="proje/TurkiyeAnsiklopedisi"
+
+          if [ ! -f "$PROJECT/settings.gradle.kts" ]; then
+            echo "Android proje klasörü bulunamadı!"
+            find proje -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+          echo "Proje doğrulandı."
+
+      - name: Android SDK kur
+        uses: android-actions/setup-android@v3
+
+      - name: Android SDK bileşenlerini yükle
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: APK derle
+        run: |
+          cd "$PROJECT_DIR"
+
+          gradle assembleDebug \
+            --no-daemon \
+            --stacktrace
+
+      - name: APK kontrolü
+        run: |
+          mkdir -p dist
+
+          find "$PROJECT_DIR/app/build/outputs/apk" \
+            -name "*.apk" \
+            -type f \
+            -exec cp {} dist/ \;
+
+          if [ ! -f dist/app-debug.apk ]; then
+            echo "APK oluşturulamadı!"
+            exit 1
+          fi
+
+          ls -lh dist/
+
+      - name: APK dosyasını yayınla
+        uses: actions/upload-artifact@v4
+        with:
+          name: TurkiyeAnsiklopedisi-APK
+          path: dist/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+          
