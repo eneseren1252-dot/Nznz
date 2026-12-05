@@ -1,8 +1,11 @@
 
-name: Türkiye Ansiklopedisi APK Makinesi
+name: Türkiye Ansiklopedisi - Otomatik APK Makinesi
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/turkiye-ansiklopedisi.yml'
 
 permissions:
   contents: read
@@ -10,116 +13,266 @@ permissions:
 
 jobs:
   build:
-    name: Türkiye Ansiklopedisi Derle
+    name: ZIP İndir - Projeyi Bul - APK Üret
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
+      # 1. Depoyu hazırla
       - name: Depoyu indir
         uses: actions/checkout@v4
 
+      # 2. Java kurulumu
       - name: Java 17 kur
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Gradle 8.7 kur
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      # 3. GitHub CLI kontrolü
+      - name: GitHub araçlarını kontrol et
+        run: |
+          gh --version
+          python3 --version
+          unzip -v | head -n 1
 
-      - name: ZIP dosyasını Issues bölümünden indir
+      # 4. Issue bul ve ZIP bağlantısını çıkar
+      - name: TürkiyeAnsiklopedisi ZIP dosyasını bul
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
+          echo "Issue aranıyor..."
+
           ISSUE=$(gh issue list \
             --repo "$REPO" \
             --state all \
-            --limit 100 \
-            --json number,title,body \
+            --limit 1000 \
+            --json number,title \
             --jq '.[] | select(
-              (.title + " " + .body)
-              | contains("TürkiyeAnsiklopedisi.zip")
+              (.title | ascii_downcase)
+              == "türkiyeansiklopedisi.zip"
             ) | .number' | head -n 1)
 
           if [ -z "$ISSUE" ]; then
-            echo "ZIP dosyasının bulunduğu Issue bulunamadı!"
+            echo "::error::TürkiyeAnsiklopedisi.zip başlıklı Issue bulunamadı. Issue gönderilmiş olmalı."
             exit 1
           fi
 
-          BODY=$(gh issue view "$ISSUE" \
-            --repo "$REPO" --json body --jq '.body')
+          echo "Bulunan Issue: #$ISSUE"
 
-          URL=$(echo "$BODY" | grep -oE \
-            'https?://[^ )"]+TürkiyeAnsiklopedisi\.zip' \
-            | head -n 1 || true)
+          gh issue view "$ISSUE" \
+            --repo "$REPO" \
+            --json body \
+            --jq '.body' > issue-body.txt
+
+          echo "Issue içindeki ZIP bağlantısı aranıyor..."
+
+          URL=$(python3 - <<'PY'
+          import re
+          from urllib.parse import urlparse
+
+          body = open("issue-body.txt", encoding="utf-8").read()
+          urls = re.findall(r'https?://[^\s<>"\']+', body)
+
+          candidates = []
+
+          for url in urls:
+              url = url.rstrip(".,;:!?)]}")
+              parsed = urlparse(url)
+              host = parsed.netloc.lower()
+              path = parsed.path.lower()
+
+              if (
+                  host in ("github.com", "www.github.com",
+                           "githubusercontent.com",
+                           "user-attachments.githubusercontent.com")
+                  and "/user-attachments/files/" in path
+                  and path.endswith(".zip")
+              ):
+                  candidates.append(url)
+
+          if not candidates:
+              for url in urls:
+                  url = url.rstrip(".,;:!?)]}")
+                  parsed = urlparse(url)
+                  if (
+                      parsed.netloc.lower() in
+                      ("github.com", "www.github.com",
+                       "githubusercontent.com")
+                      and parsed.path.lower().endswith(".zip")
+                  ):
+                      candidates.append(url)
+
+          if candidates:
+              print(candidates[0])
+          PY
+          )
 
           if [ -z "$URL" ]; then
-            echo "ZIP indirme bağlantısı bulunamadı!"
+            echo "::error::Issue bulundu ancak ZIP bağlantısı çıkarılamadı."
+            cat issue-body.txt
             exit 1
           fi
 
-          mkdir -p proje
-          curl -fL "$URL" -o proje.zip
-          unzip -q proje.zip -d proje
+          echo "ZIP bağlantısı bulundu."
 
-          echo "ZIP başarıyla indirildi."
+          curl -fL --retry 3 \
+            "$URL" \
+            -o "$RUNNER_TEMP/TurkiyeAnsiklopedisi.zip"
 
-      - name: Android projesini doğrula
+          echo "ZIP indirildi."
+
+          file "$RUNNER_TEMP/TurkiyeAnsiklopedisi.zip"
+
+          unzip -tq "$RUNNER_TEMP/TurkiyeAnsiklopedisi.zip"
+
+      # 5. ZIP dosyasını aç
+      - name: ZIP dosyasını çıkar
         run: |
-          PROJECT="proje/TurkiyeAnsiklopedisi"
+          set -euo pipefail
 
-          if [ ! -f "$PROJECT/settings.gradle.kts" ]; then
-            echo "Android proje klasörü bulunamadı!"
-            find proje -maxdepth 4 -type f
+          mkdir -p source
+
+          unzip -q \
+            "$RUNNER_TEMP/TurkiyeAnsiklopedisi.zip" \
+            -d source
+
+          echo "ZIP içeriği:"
+          find source -maxdepth 4 -type f | head -150
+
+      # 6. Gerçek Android proje klasörünü bul
+      - name: Android proje klasörünü otomatik bul
+        run: |
+          set -euo pipefail
+
+          PROJECT=$(python3 - <<'PY'
+          import os
+
+          roots = []
+
+          for root, dirs, files in os.walk("source"):
+              dirs[:] = [
+                  d for d in dirs
+                  if d not in (".gradle", ".git", "build")
+              ]
+
+              if (
+                  "settings.gradle" in files
+                  or "settings.gradle.kts" in files
+              ):
+                  roots.append(root)
+
+          if not roots:
+              print("HATA: settings.gradle bulunamadı.")
+              raise SystemExit(1)
+
+          roots.sort(key=lambda p: (p.count(os.sep), len(p)))
+          print(roots[0])
+          PY
+          )
+
+          echo "Bulunan Android projesi: $PROJECT"
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] &&
+             [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "::error::Android app modülünün Gradle dosyası bulunamadı."
+            find "$PROJECT" -maxdepth 4 -type f
             exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
-          echo "Proje doğrulandı."
+      # 7. Gradle 8.7 kur
+      - name: Gradle 8.7 kur
+        run: |
+          set -euo pipefail
 
+          cd "$RUNNER_TEMP"
+
+          curl -fL --retry 3 \
+            https://services.gradle.org/distributions/gradle-8.7-bin.zip \
+            -o gradle.zip
+
+          unzip -q gradle.zip
+
+          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
+
+          echo "Gradle 8.7 hazır."
+
+      # 8. Android SDK kurulumu
       - name: Android SDK kur
         uses: android-actions/setup-android@v3
 
-      - name: Android SDK bileşenlerini yükle
+      # 9. SDK bileşenleri ve lisanslar
+      - name: Android SDK bileşenlerini kur
         run: |
+          yes | sdkmanager --licenses || true
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-34" \
-            "build-tools;34.0.0"
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
 
-      - name: APK derle
+      # 10. Gradle yapılandırmasını kontrol et
+      - name: Gradle yapılandırmasını kontrol et
         run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          echo "Gradle sürümü:"
+          gradle --version
+
+          echo "Proje dosyaları:"
+          ls -la
+
+          echo "Android modülü:"
+          ls -la app
+
+      # 11. APK üret
+      - name: Debug APK derle
+        run: |
+          set -euo pipefail
+
           cd "$PROJECT_DIR"
 
           gradle assembleDebug \
             --no-daemon \
-            --stacktrace
+            --stacktrace \
+            --console=plain
 
-      - name: APK kontrolü
+      # 12. APK kontrolü
+      - name: APK dosyalarını kontrol et
         run: |
+          set -euo pipefail
+
           mkdir -p dist
 
-          find "$PROJECT_DIR/app/build/outputs/apk" \
-            -name "*.apk" \
+          find "$PROJECT_DIR" \
             -type f \
+            -path "*/build/outputs/apk/*/*.apk" \
             -exec cp {} dist/ \;
 
-          if [ ! -f dist/app-debug.apk ]; then
-            echo "APK oluşturulamadı!"
+          if ! find dist -name "*.apk" | grep -q .; then
+            echo "::error::Derleme tamamlandı ancak APK bulunamadı."
             exit 1
           fi
 
+          echo "Oluşturulan APK dosyaları:"
           ls -lh dist/
 
-      - name: APK dosyasını yayınla
+      # 13. APK yayınla
+      - name: APK dosyasını indirilebilir yap
         uses: actions/upload-artifact@v4
         with:
           name: TurkiyeAnsiklopedisi-APK
-          path: dist/app-debug.apk
+          path: dist/*.apk
           if-no-files-found: error
           retention-days: 14
           
